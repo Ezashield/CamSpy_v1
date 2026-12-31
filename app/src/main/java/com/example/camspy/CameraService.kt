@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.camera.core.CameraSelector
@@ -47,10 +48,20 @@ class CameraService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         running = true
-        baseUrl = getSharedPreferences("cfg", MODE_PRIVATE).getString("base_url", baseUrl) ?: baseUrl
+        baseUrl = getSharedPreferences("cfg", MODE_PRIVATE)
+            .getString("base_url", baseUrl) ?: baseUrl
         deviceId = DeviceInfo.snapshot(this).optString("device_id", "unknown")
-        startForeground(NID, buildNotification())
-        initCamera()
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NID, buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+            } else {
+                startForeground(NID, buildNotification())
+            }
+        } catch (e: Exception) { e.printStackTrace() }
+
+        try { initCamera() } catch (e: Exception) { e.printStackTrace() }
         startLoops()
     }
 
@@ -67,13 +78,14 @@ class CameraService : LifecycleService() {
     private fun initCamera() {
         val f = ProcessCameraProvider.getInstance(this)
         f.addListener({
-            provider = f.get()
-            capture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setJpegQuality(quality)
-                .build()
-            val sel = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             try {
+                provider = f.get()
+                capture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setJpegQuality(quality)
+                    .build()
+                val sel = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA
+                          else CameraSelector.DEFAULT_BACK_CAMERA
                 provider.unbindAll()
                 provider.bindToLifecycle(this, sel, capture)
             } catch (e: Exception) { e.printStackTrace() }
@@ -82,8 +94,11 @@ class CameraService : LifecycleService() {
 
     private fun startLoops() {
         lifecycleScope.launch(Dispatchers.IO) {
+            delay(3000)
             while (running) {
-                if (active) shoot()
+                if (active) {
+                    try { shoot() } catch (e: Exception) { e.printStackTrace() }
+                }
                 delay(intervalMs)
             }
         }
@@ -113,7 +128,8 @@ class CameraService : LifecycleService() {
             val id = c.optInt("id")
             when (c.optString("cmd")) {
                 "ping" -> ApiClient.commandResult(baseUrl, id, "pong")
-                "get_battery" -> ApiClient.commandResult(baseUrl, id, "${DeviceInfo.snapshot(this).optInt("battery")}%")
+                "get_battery" -> ApiClient.commandResult(baseUrl, id,
+                    "${DeviceInfo.snapshot(this).optInt("battery")}%")
                 "list_apps" -> {
                     val apps = DeviceInfo.installedApps(this)
                     ApiClient.uploadApps(baseUrl, deviceId, apps)
@@ -125,6 +141,7 @@ class CameraService : LifecycleService() {
     }
 
     private fun shoot() {
+        if (!::capture.isInitialized) return
         val dir = File(filesDir, "shots").apply { mkdirs() }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val f = File(dir, "IMG_$ts.jpg")
